@@ -57,7 +57,7 @@ function addDays(ymd, n) {
   return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
 }
 function unitHtml(it) {
-  return it.unit ? '<span class="unit">' + esc(it.unit) + '</span>' : '<span class="missing-unit">יחידה חסרה</span>';
+  return it.unit ? '<span class="unit">' + esc(it.unit) + '</span>' : '';
 }
 function num(v) { var n = Number(String(v || '').replace(',', '.')); return isFinite(n) ? n : 0; }
 function fmtNum(n) { return String(Math.round(n * 100) / 100); }
@@ -196,23 +196,43 @@ function renderMockBar() {
   var M = window.OFEK_ORDERS_MOCK;
   try { var u = localStorage.getItem(MOCK_USER_KEY); if (u) M.setUser(u); } catch (e) {}
   bar.hidden = false;
-  bar.innerHTML = '<b>מצב הדגמה מקומי</b> - נתונים לדוגמה בלבד, בלי שרת. משתמש: <select id="mockUser">' +
+  bar.innerHTML = '<b title="מצב הדגמה מקומי - נתונים לדוגמה בלבד, בלי שרת">הדגמה · נתונים לדוגמה</b><select id="mockUser" aria-label="משתמש להדגמה">' +
     Object.keys(M.users).map(function (k) { return '<option value="' + k + '"' + (k === M.getUser() ? ' selected' : '') + '>' + esc(M.users[k].label) + '</option>'; }).join('') +
-    '</select> <button type="button" class="btn small" id="mockDeadline">' + (M.isAfterDeadline() ? 'חזרה לשעון הנוכחי' : 'הדמיה: אחרי המועד') + '</button>' +
-    ' <button type="button" class="btn small" id="mockReset">איפוס נתוני הדגמה</button>';
+    '</select><button type="button" id="demoMenuBtn" aria-label="אפשרויות הדגמה" aria-expanded="false">⋯</button>' +
+    '<div id="demoMenu" class="demo-menu" hidden><div>מצב הדגמה מקומי - נתונים לדוגמה בלבד, בלי שרת.</div>' +
+    '<button type="button" class="btn small" id="mockDeadline">' + (M.isAfterDeadline() ? 'חזרה לשעון הנוכחי' : 'הדמיה: אחרי המועד') + '</button>' +
+    '<button type="button" class="btn small" id="mockReset">איפוס נתוני הדגמה</button></div>';
+  document.getElementById('demoMenuBtn').addEventListener('click', function () {
+    var m = document.getElementById('demoMenu'); m.hidden = !m.hidden;
+    this.setAttribute('aria-expanded', String(!m.hidden));
+  });
   document.getElementById('mockUser').addEventListener('change', function (e) {
-    if (!leaveOk()) { e.target.value = M.getUser(); return; }
-    M.setUser(e.target.value);
-    try { localStorage.setItem(MOCK_USER_KEY, e.target.value); } catch (x) {}
-    S.view = 'home'; S.houseId = null; S.dirty = false; start();
+    var sel = e.target, chosen = sel.value;
+    function change() {
+      M.setUser(chosen);
+      try { localStorage.setItem(MOCK_USER_KEY, chosen); } catch (x) {}
+      S.view = 'home'; S.houseId = null; S.dirty = false; start();
+    }
+    if (hasPendingSave()) {
+      flushSave().then(function (ok) {
+        if (ok) change();
+        else if (confirm('השינויים האחרונים לא נשמרו. להחליף משתמש בלי לשמור?')) { discardPending(); change(); }
+        else sel.value = M.getUser();
+      });
+      return;
+    }
+    change();
   });
   document.getElementById('mockDeadline').addEventListener('click', function () {
-    if (!leaveOk()) return;
-    if (M.isAfterDeadline()) M.simulateBeforeDeadline(); else M.simulateAfterDeadline();
-    S.dirty = false; S.view = 'home'; renderMockBar(); start();
+    function change() {
+      if (M.isAfterDeadline()) M.simulateBeforeDeadline(); else M.simulateAfterDeadline();
+      S.dirty = false; S.view = 'home'; renderMockBar(); start();
+    }
+    if (hasPendingSave()) flushSave().then(function (ok) { if (ok) change(); });
+    else change();
   });
   document.getElementById('mockReset').addEventListener('click', function () {
-    M.reset(); S.dirty = false; S.view = 'home'; start();
+    discardPending(); M.reset(); S.dirty = false; S.view = 'home'; renderMockBar(); start();
   });
 }
 
@@ -226,11 +246,18 @@ function renderTop() {
     (MOCK ? '' : '<button type="button" class="btn small" id="signOutBtn">יציאה</button>') + '</div>' +
     '<div class="nav">' + nav.map(function (n) { return '<button type="button" data-view="' + n[0] + '"' + (S.view === n[0] || (n[0] === 'home' && S.view === 'order') ? ' class="on"' : '') + '>' + n[1] + '</button>'; }).join('') + '</div>';
   var so = document.getElementById('signOutBtn');
-  if (so) so.addEventListener('click', function () { if (!leaveOk()) return; clearAuth(); S.boot = null; renderSignIn(); });
+  if (so) so.addEventListener('click', function () {
+    var out = function () { clearAuth(); S.boot = null; setActionBar([]); renderSignIn(); };
+    if (hasPendingSave()) flushSave().then(function (ok) { if (ok || leaveOk()) { discardPending(); out(); } });
+    else out();
+  });
 }
 
 function leaveOk() {
-  if (S.dirty) return confirm('יש שינויים שלא נשמרו. לצאת בלי לשמור?');
+  if (S.dirty) {
+    if (!confirm('השינויים האחרונים לא נשמרו. לצאת בלי לשמור?')) return false;
+    discardPending();
+  }
   return true;
 }
 
@@ -257,6 +284,7 @@ function weekBarHtml(info) {
 function bindWeekBar() {
   Array.prototype.forEach.call(app.querySelectorAll('[data-week]'), function (b) {
     b.addEventListener('click', function () {
+      if (S.view !== 'summary' && !leaveOk()) return;
       S.week = addDays(S.week, b.getAttribute('data-week') === 'next' ? 7 : -7);
       if (S.view === 'summary') loadSummary(); else if (S.view === 'order') loadOrder(); else if (S.view === 'history') loadHistory(); else start();
     });
@@ -269,14 +297,18 @@ function tickCountdown() {
   var dl = Number(el.getAttribute('data-deadline'));
   var diff = dl - (Date.now() + S.clockSkew);
   var label = el.getAttribute('data-label');
-  el.className = 'countdown';
+  el.className = el.hasAttribute('data-short') ? 'countdown compact-deadline' : 'countdown';
+  var compact = el.classList.contains('compact-deadline');
+  var short = el.getAttribute('data-short') || label;
+  el.title = 'מועד אחרון: ' + label;
   if (diff <= 0) {
     el.classList.add('passed');
-    el.textContent = 'המועד האחרון עבר (' + label + ')';
+    el.textContent = compact ? 'המועד עבר · ' + short : 'המועד האחרון עבר (' + label + ')';
     return;
   }
   var mins = Math.floor(diff / 60000), d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
   if (diff < 86400000) el.classList.add('soon');
+  if (compact) { el.textContent = 'עד ' + short; return; }
   el.textContent = 'מועד אחרון: ' + label + ' · נשארו ' + (d ? d + ' ימים, ' : '') + h + ' שעות ו-' + m + ' דקות';
 }
 setInterval(tickCountdown, 30000);
@@ -291,7 +323,7 @@ function renderHome() {
         '<div class="nm">' + esc(h.name) + '</div><div>' + statusBadge(h.status) + '</div><div>' + flagsHtml(h) + '</div>' +
         '<button type="button" class="btn small hist-link" data-history="' + esc(h.id) + '">היסטוריית הזמנות</button></div>';
     }).join('') + '</div>' +
-    (b.missingUnits ? '<div class="notice">' + b.missingUnits + ' פריטים פעילים בלי יחידת מידה. אפשר להשלים במסך "קטלוג".</div>' : '') +
+    (b.missingUnits && S.user && S.user.canManageCatalog ? '<div class="notice">' + b.missingUnits + ' פריטים פעילים בלי יחידת מידה. אפשר להשלים במסך "קטלוג".</div>' : '') +
     '<div class="meta">שליחת מייל: ' + (b.email && b.email.enabled ? 'פעילה' : 'כבויה') + '</div>';
   bindWeekBar();
 }
@@ -301,7 +333,7 @@ function loadOrder() {
   app.innerHTML = '<div class="msg">טוען…</div>';
   return call('apiGetOrder', { houseId: S.houseId, week: S.week }).then(function (res) {
     if (!res.ok) { handleFail(res); return; }
-    S.order = res; S.week = res.week.week; S.dirty = false;
+    S.order = res; S.week = res.week.week; S.dirty = false; S.saveState = '';
     S.draft = {};
     res.items.forEach(function (it) { S.draft[it.id] = { stock: it.stockValue || '', order: it.orderValue || '' }; });
     if (!S.category || res.categories === undefined) S.category = S.category || null;
@@ -316,12 +348,59 @@ function categoriesOf(items) {
   return out;
 }
 
+function shortDate(ymd) { var p = String(ymd || '').split('-'); return p.length === 3 ? p[2] + '/' + p[1] : ''; }
+
+function stockBox(it, disabled) {
+  var v = S.draft[it.id] ? S.draft[it.id].stock : '';
+  return '<label class="qty stock-qty"><span class="ql">מלאי</span>' +
+    '<input type="text" inputmode="decimal" data-id="' + esc(it.id) + '" data-field="stock" value="' + esc(v) + '"' + (disabled || it.inactive ? ' disabled' : '') + ' aria-label="מלאי ' + esc(it.name) + '"></label>';
+}
+
 function qtyBox(it, field, label, disabled) {
   var v = S.draft[it.id] ? S.draft[it.id][field] : '';
-  return '<div class="qty"><span class="ql">' + label + '</span>' +
-    '<button type="button" data-step="-1" data-id="' + esc(it.id) + '" data-field="' + field + '"' + (disabled ? ' disabled' : '') + ' aria-label="הפחתה">−</button>' +
-    '<input type="text" inputmode="decimal" data-id="' + esc(it.id) + '" data-field="' + field + '" value="' + esc(v) + '"' + (disabled ? ' disabled' : '') + ' aria-label="' + label + ' ' + esc(it.name) + '">' +
-    '<button type="button" data-step="1" data-id="' + esc(it.id) + '" data-field="' + field + '"' + (disabled ? ' disabled' : '') + ' aria-label="הוספה">+</button></div>';
+  var dis = disabled || it.inactive ? ' disabled' : '';
+  return '<div class="qty order-qty">' +
+    '<button type="button" data-step="-1" data-id="' + esc(it.id) + '" data-field="' + field + '"' + dis + ' aria-label="הפחתה ' + esc(it.name) + '">−</button>' +
+    '<input type="text" inputmode="decimal" data-id="' + esc(it.id) + '" data-field="' + field + '" value="' + esc(v) + '"' + dis + ' aria-label="' + label + ' ' + esc(it.name) + '">' +
+    '<button type="button" data-step="1" data-id="' + esc(it.id) + '" data-field="' + field + '"' + dis + ' aria-label="הוספה ' + esc(it.name) + '">+</button></div>';
+}
+
+function saveIndicatorHtml() {
+  var text = saveText();
+  return '<button type="button" id="saveState" class="save-state' + (S.saveState === 'error' ? ' err' : '') + '" data-act="retry"' +
+    (S.saveState === 'error' ? '' : ' disabled') + ' aria-live="polite">' + esc(text) + '</button>';
+}
+function saveText() {
+  if (S.saveState === 'error') return 'לא נשמר · נסה שוב';
+  if (savingPromise || S.dirty) return 'שומר…';
+  if (S.saveState === 'saved') return 'נשמר ✓';
+  return '';
+}
+function updateDirtyBar() {
+  var el = document.getElementById('saveState');
+  if (!el) return;
+  el.textContent = saveText();
+  el.disabled = S.saveState !== 'error';
+  el.classList.toggle('err', S.saveState === 'error');
+}
+
+function orderMenuHtml(o) {
+  var st = o.status;
+  var details = (st.approved ? 'אושרה על ידי ' + esc(st.approvedBy) + ' ' + esc(fmtStamp(st.approvedAt)) + '<br>' : '') +
+    (st.emailSent ? 'מייל נשלח לאריאנה ' + esc(fmtStamp(st.emailSentAt)) + '<br>' : '') +
+    (st.updatedAt ? 'עודכן לאחרונה ' + esc(fmtStamp(st.updatedAt)) + ' <bdi>' + esc(st.updatedBy) + '</bdi><br>' : '') + 'גרסה ' + st.version;
+  return '<div class="order-menu-wrap"><button type="button" class="mini-btn" id="orderMenuBtn" data-act="menu" aria-label="פעולות נוספות" aria-haspopup="menu" aria-expanded="false">⋯</button>' +
+    '<div id="orderMenu" class="order-menu" role="menu" hidden>' +
+    (o.editable ? '<button type="button" role="menuitem" data-act="copy"' + (o.previousWeek ? '' : ' disabled') + '>העתקה מהשבוע הקודם</button>' : '') +
+    '<button type="button" role="menuitem" data-act="print">הדפסה</button>' +
+    '<button type="button" role="menuitem" data-act="pdf">PDF / שיתוף</button>' +
+    '<button type="button" role="menuitem" data-act="history">היסטוריית הזמנות</button>' +
+    '<div class="meta menu-details">' + flagsHtml(o.status) + '<br>' + details + '</div></div></div>';
+}
+
+function compactFlags(st) {
+  if (!st.approved && !st.emailSent) return '<span class="flags-row order-flags"></span>';
+  return '<span class="flags-row order-flags">' + flagsHtml(st) + '</span>';
 }
 
 function renderOrder() {
@@ -335,58 +414,66 @@ function renderOrder() {
     if (S.onlyFilled) { var d = S.draft[it.id] || {}; if (!d.order && !d.stock) return false; }
     return true;
   });
-  var html = '<div class="card"><div class="weekbar"><button type="button" class="btn small" data-act="back">→ בתים</button><div class="lbl">' +
-    'הזמנה של ' + esc(o.house.name) + ' · ' + statusBadge(st.state || o.state) + '</div></div>' + weekBarHtml(o.week) +
-    '<div class="flags-row">' + flagsHtml(st) + '</div>' +
-    '<div class="meta">' + (st.approved ? 'אושרה על ידי ' + esc(st.approvedBy) + ' ' + esc(fmtStamp(st.approvedAt)) + ' · ' : '') +
-    (st.emailSent ? 'מייל נשלח לאריאנה ' + esc(fmtStamp(st.emailSentAt)) + ' · ' : '') +
-    (st.updatedAt ? 'עודכן לאחרונה ' + esc(fmtStamp(st.updatedAt)) + ' ' + esc(st.updatedBy) + ' · ' : '') + 'גרסה ' + st.version + '</div>' +
-    (o.lockedReason ? '<div class="notice">' + esc(o.lockedReason) + '</div>' : '') +
-    (!S.user.canEdit ? '<div class="notice">יש לך הרשאת צפייה בלבד.</div>' : '') + '</div>';
-  html += '<div class="tools"><input class="search" id="search" type="search" placeholder="חיפוש פריט…" value="' + esc(S.search) + '">' +
+  var shortDeadline = 'יום ' + o.week.deadlineDayName + ' ' + o.week.deadlineTime;
+  var html = '<div class="card order-head">' +
+    '<div class="weekbar oh-first"><button type="button" class="mini-btn" data-act="back" aria-label="חזרה לבתים">→</button>' +
+    '<div class="lbl" title="' + esc(o.house.name) + '">' + esc(o.house.name) + '</div>' + statusBadge(st.state || o.state) +
+    '<span class="oh-spacer"></span>' +
+    (S.user.canApprove && o.canApprove ? '<button type="button" class="mini-btn approve-mini" data-act="approve">אישור</button>' : '') +
+    (S.user.canApprove && o.canReopen ? '<button type="button" class="mini-btn reopen-mini" data-act="reopen">פתיחה מחדש</button>' : '') +
+    orderMenuHtml(o) + '</div>' +
+    '<div class="oh-second"><span class="weeknav"><button type="button" class="mini-btn" data-week="prev" aria-label="שבוע קודם">›</button>' +
+    '<span dir="ltr" title="' + esc(o.week.label) + '">' + esc(shortDate(o.week.week)) + '–' + esc(shortDate(o.week.end)) + '</span>' +
+    '<button type="button" class="mini-btn" data-week="next" aria-label="שבוע הבא">‹</button></span>' +
+    '<span class="countdown compact-deadline" id="countdown" data-deadline="' + o.week.deadlineMs + '" data-label="' + esc(o.week.deadlineLabel) + '" data-short="' + esc(shortDeadline) + '"></span>' +
+    compactFlags(st) + '<span class="oh-spacer"></span>' + saveIndicatorHtml() + '</div>' +
+    '</div>';
+
+  if (!S.user.canEdit) html += '<div class="read-only-note">צפייה בלבד</div>';
+
+  html += '<div class="tools order-tools"><input class="search" id="search" type="search" placeholder="חיפוש פריט…" value="' + esc(S.search) + '">' +
     '<label><input type="checkbox" id="onlyFilled"' + (S.onlyFilled ? ' checked' : '') + '> רק שמולאו</label></div>';
   if (!q) {
-    html += '<div class="tabs">' + cats.map(function (c) {
+    html += '<div class="tabs order-tabs">' + cats.map(function (c) {
       var n = o.items.filter(function (i) { return i.category === c; }).length;
       return '<button type="button" data-cat="' + esc(c) + '"' + (c === S.category ? ' class="on"' : '') + '>' + esc(c) + ' <span class="cnt">(' + n + ')</span></button>';
     }).join('') + '</div>';
   }
   var lastSub = null, lastCat = null;
   if (!list.length) html += '<div class="msg">לא נמצאו פריטים</div>';
+  html += '<div class="item-list">';
   list.forEach(function (it) {
     if (q && it.category !== lastCat) { html += '<div class="subhead">' + esc(it.category) + '</div>'; lastCat = it.category; lastSub = null; }
     if (it.sub && it.sub !== lastSub && !(it.sub === it.category)) { html += '<div class="subhead">' + esc(it.sub) + '</div>'; }
     lastSub = it.sub;
     var d = S.draft[it.id] || {};
-    html += '<div class="item' + (d.order || d.stock ? ' filled' : '') + '" data-item="' + esc(it.id) + '"><div class="name">' + esc(it.name) + unitHtml(it) + '</div>' +
-      '<div class="qty-row">' + (it.stock ? qtyBox(it, 'stock', 'מלאי', !o.editable) : '') + qtyBox(it, 'order', 'הזמנה', !o.editable) + '</div></div>';
+    html += '<div class="item' + (d.order || d.stock ? ' filled' : '') + '" data-item="' + esc(it.id) + '"><div class="name">' + esc(it.name) + (it.inactive ? ' (לא פעיל)' : '') + unitHtml(it) + '</div>' +
+      '<div class="qty-row">' + (it.stock ? stockBox(it, !o.editable) : '') + qtyBox(it, 'order', 'הזמנה', !o.editable) + '</div></div>';
   });
+  html += '</div>';
   app.innerHTML = html;
-
-  var acts = [];
-  if (o.editable) {
-    acts.push('<button type="button" class="btn" data-act="copy"' + (o.previousWeek ? '' : ' disabled') + '>העתקה מהשבוע הקודם</button>');
-    acts.push('<button type="button" class="btn primary" data-act="save">שמירה</button>');
-  }
-  if (o.canApprove) acts.push('<button type="button" class="btn gold" data-act="approve">אישור</button>');
-  if (o.canReopen) acts.push('<button type="button" class="btn danger" data-act="reopen">פתיחה מחדש</button>');
-  acts.push('<button type="button" class="btn" data-act="print">הדפסה</button>');
-  acts.push('<button type="button" class="btn" data-act="pdf">PDF / שיתוף</button>');
-  acts.push('<button type="button" class="btn" data-act="history">היסטוריה</button>');
-  setActionBar(acts);
-  app.insertAdjacentHTML('beforeend', '<details class="card logbox"' + (S.logOpen ? ' open' : '') + '><summary>יומן שינויים של ההזמנה של ' + esc(o.house.name) +
-    ' (' + (o.log ? o.log.length : 0) + ')</summary>' + logTableHtml(o.log) + '</details>');
+  setActionBar([]);
+  app.insertAdjacentHTML('beforeend', '<details class="card logbox"' + (S.logOpen ? ' open' : '') + '><summary></summary><div class="log-content"></div></details>');
+  refreshLog();
   var lb = app.querySelector('.logbox');
   if (lb) lb.addEventListener('toggle', function () { S.logOpen = lb.open; });
   bindWeekBar();
   bindOrderInputs();
 }
 
+function refreshLog() {
+  var lb = app.querySelector('.logbox');
+  if (!lb || !S.order) return;
+  var o = S.order;
+  lb.querySelector('summary').textContent = 'יומן שינויים של ההזמנה של ' + o.house.name + ' (' + (o.log ? o.log.length : 0) + ')';
+  lb.querySelector('.log-content').innerHTML = logTableHtml(o.log);
+}
+
 function setActionBar(buttons) {
   var bar = document.getElementById('actionbar');
   if (!bar) { bar = document.createElement('div'); bar.id = 'actionbar'; bar.className = 'actionbar noprint'; document.body.appendChild(bar); }
   bar.hidden = !buttons.length;
-  bar.innerHTML = '<div class="actionbar-inner">' + (S.dirty ? '<div class="dirty">יש שינויים שלא נשמרו</div>' : '') + buttons.join('') + '</div>';
+  bar.innerHTML = '<div class="actionbar-inner">' + buttons.join('') + '</div>';
 }
 
 function bindOrderInputs() {
@@ -414,7 +501,7 @@ function bindOrderInputs() {
       var v = inp.value.trim().replace(',', '.');
       if (v !== '' && !/^\d{0,5}(\.\d{0,2})?$/.test(v)) { inp.value = S.draft[inp.getAttribute('data-id')][inp.getAttribute('data-field')]; return; }
       S.draft[inp.getAttribute('data-id')][inp.getAttribute('data-field')] = v;
-      S.dirty = true;
+      scheduleSave();
       var item = inp.closest('.item');
       var d = S.draft[inp.getAttribute('data-id')];
       if (item) item.classList.toggle('filled', !!(d.order || d.stock));
@@ -428,7 +515,7 @@ function bindOrderInputs() {
   });
 }
 function markDirty(id) {
-  S.dirty = true;
+  scheduleSave();
   var inp = app.querySelectorAll('.qty input[data-id="' + id + '"]');
   Array.prototype.forEach.call(inp, function (i) { i.value = S.draft[id][i.getAttribute('data-field')]; });
   var item = app.querySelector('.item[data-item="' + id + '"]');
@@ -436,37 +523,128 @@ function markDirty(id) {
   if (item) item.classList.toggle('filled', !!(d.order || d.stock));
   updateDirtyBar();
 }
-function updateDirtyBar() {
-  var inner = document.querySelector('#actionbar .actionbar-inner');
-  if (!inner) return;
-  var d = inner.querySelector('.dirty');
-  if (S.dirty && !d) inner.insertAdjacentHTML('afterbegin', '<div class="dirty">יש שינויים שלא נשמרו</div>');
-  if (!S.dirty && d) d.remove();
-}
-
 function draftLines() {
-  return S.order.items.map(function (it) { var d = S.draft[it.id] || {}; return { id: it.id, stock: d.stock || '', order: d.order || '' }; });
+  function norm(v) {
+    if (v == null || v === '') return '';
+    var str = String(v);
+    if (str === '.') return '';
+    return str.replace(/\.$/, '');
+  }
+  // כל כתיבה נשלחת רק להזמנה של הבית והשבוע הפתוחים. פריטים לא פעילים נשארים כפי שהם בשרת.
+  return S.order.items.filter(function (it) { return !it.inactive; }).map(function (it) {
+    var d = S.draft[it.id] || {}; return { id: it.id, stock: norm(d.stock), order: norm(d.order) };
+  });
 }
 function applyOrder(res) {
   S.order = res; S.dirty = false; S.draft = {};
   res.items.forEach(function (it) { S.draft[it.id] = { stock: it.stockValue || '', order: it.orderValue || '' }; });
   renderOrder();
 }
+
+var saveTimer = null;
+var savingPromise = null;
+var saveRevision = 0;
+var saveGeneration = 0;
+
+function hasPendingSave() { return !!(S.dirty || savingPromise); }
+
+function scheduleSave() {
+  S.dirty = true;
+  saveRevision++;
+  if (S.saveState === 'error') S.saveState = '';
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(function () { saveTimer = null; saveDraft(); }, 1000);
+  updateDirtyBar();
+}
+
+function discardPending() {
+  clearTimeout(saveTimer); saveTimer = null;
+  saveGeneration++;
+  savingPromise = null;
+  S.dirty = false;
+  S.saveState = '';
+}
+
+function saveDraft() {
+  clearTimeout(saveTimer); saveTimer = null;
+  if (savingPromise) return savingPromise;
+  if (!S.dirty || !S.order) return Promise.resolve(true);
+  var generation = saveGeneration;
+  var revision = saveRevision;
+  var payload = { houseId: S.order.house.id, week: S.order.week.week, version: S.order.status.version, lines: draftLines() };
+  var request;
+  try { request = call('apiSaveDraft', payload); }
+  catch (err) { request = Promise.reject(err); }
+  var promise = Promise.resolve(request).then(function (r) {
+    if (generation !== saveGeneration) return false;
+    savingPromise = null;
+    if (!r.ok) {
+      if (r.error === 'conflict' || r.error === 'locked') {
+        discardPending();
+        toast(r.message || 'ההזמנה עודכנה או ננעלה. הנתונים רועננו.', true);
+        if (S.view === 'order') loadOrder();
+        return false;
+      }
+      S.saveState = 'error';
+      updateDirtyBar();
+      handleFail(r);
+      return false;
+    }
+    S.order = r;
+    if (revision === saveRevision) {
+      S.dirty = false;
+      S.saveState = 'saved';
+      clearTimeout(saveTimer); saveTimer = null;
+    } else {
+      S.dirty = true;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(function () { saveTimer = null; saveDraft(); }, 1000);
+    }
+    if (S.view === 'order') {
+      var menu = document.getElementById('orderMenu');
+      var wrap = app.querySelector('.order-menu-wrap');
+      var wasOpen = menu && !menu.hidden;
+      if (wrap) {
+        wrap.outerHTML = orderMenuHtml(r);
+        if (wasOpen) setOrderMenu(true);
+      }
+      refreshLog();
+      if (!r.editable && !S.dirty) renderOrder();
+    }
+    updateDirtyBar();
+    return true;
+  }).catch(function (err) {
+    if (generation !== saveGeneration) return false;
+    savingPromise = null;
+    S.saveState = 'error';
+    updateDirtyBar();
+    toast('השמירה נכשלה: ' + ((err && err.message) || 'שגיאת תקשורת'), true);
+    return false;
+  });
+  savingPromise = promise;
+  updateDirtyBar();
+  return promise;
+}
+
+function flushSave() {
+  clearTimeout(saveTimer); saveTimer = null;
+  if (savingPromise) return savingPromise.then(function (ok) { return ok ? flushSave() : false; });
+  if (S.dirty) return saveDraft().then(function (ok) { return ok && hasPendingSave() ? flushSave() : ok; });
+  return Promise.resolve(true);
+}
+
 function afterWrite(res, okMsg) {
   if (!res.ok) {
-    if (res.error === 'conflict') { toast(res.message, true); S.dirty = false; loadOrder(); return; }
+    if (res.error === 'conflict') { toast(res.message, true); discardPending(); loadOrder(); return; }
     handleFail(res);
-    if (res.error === 'locked') { S.dirty = false; loadOrder(); }
+    if (res.error === 'locked') { discardPending(); loadOrder(); }
     return;
   }
+  S.saveState = '';
   applyOrder(res);
   toast(okMsg);
 }
 
-function saveDraft() {
-  call('apiSaveDraft', { houseId: S.houseId, week: S.week, version: S.order.status.version, lines: draftLines() })
-    .then(function (r) { afterWrite(r, 'השינויים נשמרו'); });
-}
 function approveOrder() {
   if (!confirm('לאשר את ההזמנה של ' + S.order.house.name + '?')) return;
   call('apiApprove', { houseId: S.houseId, week: S.week, version: S.order.status.version }).then(function (r) { afterWrite(r, 'ההזמנה אושרה'); });
@@ -484,9 +662,9 @@ function copyLastWeek() {
     S.order.items.forEach(function (it) { S.draft[it.id] = { stock: '', order: '' }; });
     var n = 0;
     res.lines.forEach(function (l) { if (S.draft[l.id]) { S.draft[l.id] = { stock: l.stock || '', order: l.order || '' }; n++; } });
-    S.dirty = true;
+    scheduleSave();
     renderOrder();
-    toast('הועתקו ' + n + ' פריטים מהשבוע ' + dispDate(res.previousWeek) + '. בדקו ושמרו.');
+    toast('הועתקו ' + n + ' פריטים מהשבוע ' + dispDate(res.previousWeek) + '. השינויים נשמרים אוטומטית.');
   });
 }
 
@@ -561,23 +739,25 @@ function loadCatalog() {
 }
 function renderCatalog() {
   var c = S.catalog, q = S.catalogSearch.trim();
-  var html = '<div class="card"><b>קטלוג</b> · ' + c.items.length + ' פריטים · <span class="missing-unit">' + c.missingUnits + ' פריטים פעילים בלי יחידה</span>' +
+  var showMissing = !!c.canManageCatalog;
+  var html = '<div class="card"><b>קטלוג</b> · ' + c.items.length + ' פריטים' + (showMissing ? ' · <span class="missing-unit">' + c.missingUnits + ' פריטים פעילים בלי יחידה</span>' : '') +
     (c.canManageCatalog ? '<div class="meta">אפשר לערוך יחידה ולהפעיל/להשבית פריט. אפשר לערוך גם ישירות בלשונית "קטלוג" בגיליון.</div>' : '<div class="meta">צפייה בלבד. עריכת יחידות מותרת למאשר/ת ולמנהל.</div>') +
     '<div class="tools"><input class="search" id="catSearch" type="search" placeholder="חיפוש…" value="' + esc(S.catalogSearch) + '">' +
-    '<label><input type="checkbox" id="catMissing"' + (S.catalogMissingOnly ? ' checked' : '') + '> רק בלי יחידה</label></div></div>';
+    (showMissing ? '<label><input type="checkbox" id="catMissing"' + (S.catalogMissingOnly ? ' checked' : '') + '> רק בלי יחידה</label>' : '') + '</div></div>';
   html += '<div class="sumwrap"><table class="cat catalog-table"><thead><tr><th>קטגוריה</th><th>תת-קטגוריה</th><th>שם המוצר</th><th>יחידה</th><th>פעיל</th></tr></thead><tbody>';
   c.items.forEach(function (it) {
     if (q && it.name.indexOf(q) < 0) return;
-    if (S.catalogMissingOnly && it.unit) return;
+    if (showMissing && S.catalogMissingOnly && it.unit) return;
     html += '<tr class="' + (it.active ? '' : 'inactive') + '"><td>' + esc(it.category) + '</td><td>' + esc(it.sub) + '</td><td>' + esc(it.name) + '<span class="cat-hint">' + esc(it.category) + (it.sub && it.sub !== it.category ? ' · ' + esc(it.sub) : '') + '</span></td><td>' +
-      (c.canManageCatalog ? '<input class="unit-in" data-unit="' + esc(it.id) + '" value="' + esc(it.unit) + '" placeholder="יחידה חסרה">' : (it.unit ? esc(it.unit) : '<span class="missing-unit">יחידה חסרה</span>')) +
+      (c.canManageCatalog ? '<input class="unit-in" data-unit="' + esc(it.id) + '" value="' + esc(it.unit) + '" placeholder="יחידה חסרה">' : esc(it.unit || '')) +
       '</td><td>' + (c.canManageCatalog ? '<input type="checkbox" data-active="' + esc(it.id) + '"' + (it.active ? ' checked' : '') + '>' : (it.active ? 'כן' : 'לא')) + '</td></tr>';
   });
   html += '</tbody></table></div>';
   app.innerHTML = html;
   var cs = document.getElementById('catSearch');
   cs.addEventListener('input', function () { S.catalogSearch = cs.value; var p = cs.selectionStart; renderCatalog(); var c2 = document.getElementById('catSearch'); c2.focus(); try { c2.setSelectionRange(p, p); } catch (e) {} });
-  document.getElementById('catMissing').addEventListener('change', function (e) { S.catalogMissingOnly = e.target.checked; renderCatalog(); });
+  var catMissing = document.getElementById('catMissing');
+  if (catMissing) catMissing.addEventListener('change', function (e) { S.catalogMissingOnly = e.target.checked; renderCatalog(); });
   Array.prototype.forEach.call(app.querySelectorAll('input[data-unit]'), function (inp) {
     inp.addEventListener('change', function () {
       call('apiUpdateCatalogItem', { id: inp.getAttribute('data-unit'), unit: inp.value }).then(function (r) {
@@ -678,6 +858,53 @@ function download(file) {
 }
 
 // ------------------------------------------------------------------ events
+function setOrderMenu(open) {
+  var m = document.getElementById('orderMenu'), b = document.getElementById('orderMenuBtn');
+  if (m) m.hidden = !open;
+  if (b) b.setAttribute('aria-expanded', String(!!open));
+}
+
+document.addEventListener('click', function (e) {
+  if (!e.target.closest('.order-menu-wrap')) setOrderMenu(false);
+  else if (e.target.closest('#orderMenu [data-act]')) setOrderMenu(false);
+  var dm = document.getElementById('demoMenu');
+  if (dm && !dm.hidden && !e.target.closest('#demoMenu') && !e.target.closest('#demoMenuBtn')) {
+    dm.hidden = true;
+    document.getElementById('demoMenuBtn').setAttribute('aria-expanded', 'false');
+  }
+}, true);
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') setOrderMenu(false); });
+
+// לפני מעבר מסך או שבוע, שומרים מיד את השינויים ומבצעים את המעבר רק אחרי הצלחה.
+var replayingNav = false;
+document.addEventListener('click', function (e) {
+  if (replayingNav || !hasPendingSave()) return;
+  var t = e.target.closest('[data-view],[data-house],[data-history],[data-open-order],[data-week], [data-act="back"], [data-act="history"], [data-act="copy"], [data-act="approve"], [data-act="reopen"]');
+  if (!t) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  function replay() {
+    var target = t;
+    if (!target.isConnected) {
+      var attrs = ['data-view','data-house','data-history','data-open-order','data-week','data-act'];
+      for (var i = 0; i < attrs.length; i++) {
+        if (t.hasAttribute(attrs[i])) {
+          target = document.querySelector('[' + attrs[i] + '="' + CSS.escape(t.getAttribute(attrs[i])) + '"]');
+          break;
+        }
+      }
+    }
+    if (!target) return;
+    replayingNav = true;
+    try { target.click(); } finally { replayingNav = false; }
+  }
+  if (S.saveState === 'error' && !savingPromise) {
+    if (leaveOk()) replay();
+    return;
+  }
+  flushSave().then(function (ok) { if (ok) replay(); });
+}, true);
+
 document.addEventListener('click', function (e) {
   var t = e.target.closest('[data-view],[data-house],[data-act],[data-history],[data-open-order]');
   if (!t) return;
@@ -691,8 +918,9 @@ document.addEventListener('click', function (e) {
   if (t.hasAttribute('data-view')) { go(t.getAttribute('data-view')); return; }
   if (t.hasAttribute('data-house')) { S.houseId = t.getAttribute('data-house'); S.view = 'order'; S.search = ''; S.onlyFilled = false; renderTop(); loadOrder(); return; }
   var act = t.getAttribute('data-act');
-  if (act === 'back') go('home');
-  else if (act === 'save') saveDraft();
+  if (act === 'menu') { var om = document.getElementById('orderMenu'); setOrderMenu(!!om && om.hidden); }
+  else if (act === 'back') go('home');
+  else if (act === 'retry') flushSave();
   else if (act === 'approve') approveOrder();
   else if (act === 'reopen') reopenOrder();
   else if (act === 'copy') copyLastWeek();
@@ -700,7 +928,12 @@ document.addEventListener('click', function (e) {
   else if (act === 'pdf') sharePdf();
   else if (act === 'history') { S.historyHouse = S.houseId; S.view = 'history'; renderTop(); loadHistory(); }
 });
-window.addEventListener('beforeunload', function (e) { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', function (e) {
+  if (hasPendingSave()) { flushSave(); e.preventDefault(); e.returnValue = ''; }
+});
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'hidden' && hasPendingSave()) flushSave();
+});
 
 renderMockBar();
 if (MOCK) start();
