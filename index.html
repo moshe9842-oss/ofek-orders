@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B5A4A">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="הזמנות אופק">
+<title>הזמנות שבועיות - אופק</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+<link rel="stylesheet" href="./styles.css?v=1">
+</head>
+<body>
+<div id="mockBar" class="mock-bar noprint" hidden></div>
+<div id="topbar" class="topbar noprint" hidden></div>
+<main id="app"><div class="msg">טוען…</div></main>
+<div id="printRoot" class="print-root"></div>
+<div id="toast" class="toast" hidden></div>
+<script src="./config.js"></script>
+<script src="./mock.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="./pdf.js?v=1"></script>
+<script src="./app.js?v=1"></script>
+<script>
+if ('serviceWorker' in navigator && location.protocol === 'https:' && !(window.OFEK_ORDERS_CONFIG && window.OFEK_ORDERS_CONFIG.mockBackend)) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(function () {});
+  });
+}
+</script>
+</body>
+</html>
