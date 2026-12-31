@@ -395,14 +395,25 @@ function applyBoot(res) {
   renderTop();
   if (S.view === 'home') renderHome(); else go(S.view);
 }
+// בקשה משולבת אחת (שרת v4). אם השרת לא מכיר אותה (unknown_action), חוזרים ל-apiBootstrap הרגיל.
+var combinedUnsupported = false;
+function bootstrapCall() {
+  if (MOCK || combinedUnsupported) return call('apiBootstrap', { week: S.week });
+  return call('apiBootstrapCombined', { week: S.week, allOrders: true }).then(function (res) {
+    if (res && !res.ok && res.error === 'unknown_action') { combinedUnsupported = true; return call('apiBootstrap', { week: S.week }); }
+    return res;
+  });
+}
 function start() {
   var cached = !S.boot ? readBootCache() : null;
   if (cached && cached.mustChangeCode !== true) {
     S.week = S.week || cached.week.week;
     if (!S.week || cached.week.week === S.week) applyBoot(cached);
   }
-  return call('apiBootstrap', { week: S.week }).then(function (res) {
+  return bootstrapCall().then(function (res) {
     if (!res.ok) { handleFail(res); return; }
+    if (res.orders) Object.keys(res.orders).forEach(function (id) { var o = res.orders[id]; if (o && o.ok) writeOrderCache(o); });
+    if (res.catalog && res.catalog.ok) S.catalogPrefetch = res.catalog;
     writeBootCache(res);
     applyBoot(res);
   }).catch(function (e) {
