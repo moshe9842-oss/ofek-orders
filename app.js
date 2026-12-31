@@ -468,16 +468,34 @@ function renderMockBar() {
   });
 }
 
+function setProfileMenu(open) {
+  var m = document.getElementById('profileMenu'), b = document.getElementById('profileMenuBtn');
+  if (m) m.hidden = !open;
+  if (b) b.setAttribute('aria-expanded', String(!!open));
+}
 function renderTop() {
   topbar.hidden = false;
   var u = S.user;
-  var nav = [['home', 'בתים'], ['summary', 'סיכום שבועי'], ['catalog', 'קטלוג']];
+  var nav = [['home', 'בתים'], ['summary', 'סיכום']];
   if (u.canApprove) nav.push(['log', 'יומן']);
-  if (u.canManageUsers) nav.push(['users', 'משתמשים']);
+  var more = [['catalog', 'קטלוג']];
+  if (u.canManageUsers) more.push(['users', 'משתמשים']);
+  function active(k) { return S.view === k || (k === 'home' && S.view === 'order'); }
+  var moreActive = more.some(function (n) { return active(n[0]); });
   topbar.innerHTML = '<div class="topbar-inner"><img class="logo" alt="" src="./logos/ofek.png"><div class="title">הזמנות שבועיות<div class="who">' +
-    esc(u.name || u.email) + ' · ' + esc(u.role) + (u.canEdit ? '' : ' · צפייה בלבד') + '</div></div>' +
-    (MOCK ? '' : '<button type="button" class="btn small" id="signOutBtn">יציאה</button>') + '</div>' +
-    '<div class="nav">' + nav.map(function (n) { return '<button type="button" data-view="' + n[0] + '"' + (S.view === n[0] || (n[0] === 'home' && S.view === 'order') ? ' class="on"' : '') + '>' + n[1] + '</button>'; }).join('') + '</div>';
+    esc(u.name || u.email) + ' · ' + esc(u.role) + (u.canEdit ? '' : ' · צפייה בלבד') + '</div></div></div>' +
+    '<div class="nav" role="navigation" aria-label="ניווט ראשי">' + nav.map(function (n) { return '<button type="button" data-view="' + n[0] + '"' + (active(n[0]) ? ' class="on" aria-current="page"' : '') + '>' + n[1] + '</button>'; }).join('') + '</div>' +
+    '<div class="profile-wrap"><button type="button" class="profile-btn' + (moreActive ? ' on' : '') + '" id="profileMenuBtn" aria-label="תפריט נוסף" aria-haspopup="menu" aria-controls="profileMenu" aria-expanded="false">' +
+    '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>' +
+    '<div class="profile-menu" id="profileMenu" role="menu" hidden>' +
+    '<div class="profile-who"><b>' + esc(u.name || u.email) + '</b><span>' + esc(u.role) + (u.canEdit ? '' : ' · צפייה בלבד') + '</span></div>' +
+    more.map(function (n) { return '<button type="button" role="menuitem" data-view="' + n[0] + '"' + (active(n[0]) ? ' class="on"' : '') + '>' + n[1] + '</button>'; }).join('') +
+    (MOCK ? '' : '<button type="button" role="menuitem" class="profile-signout" id="signOutBtn">יציאה</button>') +
+    '</div></div>';
+  document.getElementById('profileMenuBtn').addEventListener('click', function () {
+    var m = document.getElementById('profileMenu');
+    setProfileMenu(!!m && m.hidden);
+  });
   var so = document.getElementById('signOutBtn');
   if (so) so.addEventListener('click', function () {
     var out = function () { clearAuth(); S.boot = null; setActionBar([]); renderSignIn(); };
@@ -485,6 +503,7 @@ function renderTop() {
     else out();
   });
 }
+
 
 function leaveOk() {
   if (S.dirty) {
@@ -1104,7 +1123,7 @@ function loadScriptOnce(src) {
   });
 }
 function makePdf(html, name) {
-  if (!window.OFEK_ORDERS_PDF) return loadScriptOnce('./pdf.js?v=4').then(function () { return makePdf(html, name); });
+  if (!window.OFEK_ORDERS_PDF) return loadScriptOnce('./pdf.js?v=5').then(function () { return makePdf(html, name); });
   printRoot.innerHTML = html;
   printRoot.style.display = 'block';
   printRoot.style.position = 'absolute';
@@ -1270,7 +1289,12 @@ document.addEventListener('click', function (e) {
     document.getElementById('demoMenuBtn').setAttribute('aria-expanded', 'false');
   }
 }, true);
-document.addEventListener('keydown', function (e) { if (e.key === 'Escape') setOrderMenu(false); });
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { setOrderMenu(false); setProfileMenu(false); } });
+document.addEventListener('click', function (e) {
+  var m = document.getElementById('profileMenu');
+  if (!m || m.hidden) return;
+  if (!e.target.closest('.profile-wrap') || e.target.closest('#profileMenu button')) setProfileMenu(false);
+});
 
 // לפני מעבר מסך או שבוע, שומרים מיד את השינויים ומבצעים את המעבר רק אחרי הצלחה.
 var replayingNav = false;
