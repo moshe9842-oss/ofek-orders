@@ -411,6 +411,9 @@ var api = {
     }
     save(); return window.OFEK_ORDERS_MOCK_USERS_LIST();
   },
+  apiUserResetCodeToId: function (p) {
+    var r = window.OFEK_ORDERS_MOCK_USERS_LIST(); r.resetToId = true; r.uid = p.uid; return r;
+  },
   apiUserResetCode: function (p) {
     var code = p.code ? String(p.code) : String(100000 + Math.floor(Math.random() * 900000));
     var r = window.OFEK_ORDERS_MOCK_USERS_LIST(); r.code = code; r.uid = p.uid; return r;

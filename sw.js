@@ -8,7 +8,7 @@ var CACHE_PREFIX = 'ofek-orders-';
 var SHELL_CACHE = CACHE_PREFIX + 'shell-v3';
 var SHELL_FILES = [
   './', './index.html', './styles.css', './app.js', './mock.js', './pdf.js', './config.js',
-  './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png',
+  './premium.css', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png',
   './favicon-32.png', './favicon.ico',
   './logos/ofek.png', './logos/lotem.png', './logos/gefen.png', './logos/elisha.png',
   './fonts/david-libre-hebrew-400-normal.woff2', './fonts/david-libre-hebrew-500-normal.woff2',
@@ -43,6 +43,23 @@ self.addEventListener('fetch', function (event) {
   if (url.origin !== self.location.origin) return;
   // רק קבצים בתוך התיקייה של האפליקציה
   if (url.pathname.indexOf(new URL('./', self.location.href).pathname) !== 0) return;
+  // קבצי ממשק: מהמטמון מיד, ורענון ברקע. ניווט: רשת קודם.
+  if (req.mode !== 'navigate') {
+    event.respondWith(
+      caches.match(req, { ignoreSearch: false }).then(function (hit) {
+        var net = fetch(req).then(function (resp) {
+          if (resp && resp.ok && resp.type === 'basic') {
+            var copy = resp.clone();
+            caches.open(SHELL_CACHE).then(function (cache) { cache.put(req, copy).catch(function () {}); }).catch(function () {});
+          }
+          return resp;
+        });
+        if (hit) { net.catch(function () {}); return hit; }
+        return net.catch(function () { return caches.match(req, { ignoreSearch: true }); });
+      })
+    );
+    return;
+  }
   event.respondWith(
     fetch(req).then(function (resp) {
       if (resp && resp.ok && resp.type === 'basic') {
@@ -50,6 +67,6 @@ self.addEventListener('fetch', function (event) {
         caches.open(SHELL_CACHE).then(function (cache) { cache.put(req, copy).catch(function () {}); }).catch(function () {});
       }
       return resp;
-    }).catch(function () { return caches.match(req); })
+    }).catch(function () { return caches.match(req, { ignoreSearch: true }); })
   );
 });
