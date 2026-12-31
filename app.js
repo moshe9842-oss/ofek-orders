@@ -16,7 +16,8 @@ var S = {
   view: 'home', houseId: null, order: null,
   draft: {}, dirty: false, category: null, search: '', onlyFilled: false,
   summary: null, history: null, historyHouse: null, catalog: null, catalogSearch: '', catalogMissingOnly: false,
-  log: null, printHtml: '', clockSkew: 0
+  log: null, printHtml: '', clockSkew: 0,
+  authOpts: null, users: null, userEdit: null, shownCode: null, loginMsg: ''
 };
 
 var app = document.getElementById('app');
@@ -63,9 +64,13 @@ function num(v) { var n = Number(String(v || '').replace(',', '.')); return isFi
 function fmtNum(n) { return String(Math.round(n * 100) / 100); }
 
 // ------------------------------------------------------------------ auth
-function cfgOk() {
-  return CFG.apiUrl && CFG.googleClientId && String(CFG.apiUrl).indexOf('REPLACE_WITH_') < 0 && String(CFG.googleClientId).indexOf('REPLACE_WITH_') < 0;
+function apiConfigured() {
+  return !!CFG.apiUrl && String(CFG.apiUrl).indexOf('REPLACE_WITH_') < 0;
 }
+function googleConfigured() {
+  return !!CFG.googleClientId && String(CFG.googleClientId).indexOf('REPLACE_WITH_') < 0;
+}
+function cfgOk() { return apiConfigured() && googleConfigured(); }
 function decodeJwt(jwt) {
   try {
     var p = String(jwt).split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
@@ -90,7 +95,7 @@ function getSession() {
   return null;
 }
 function saveSession(token, exp) {
-  if (typeof token !== 'string' || token.indexOf('oo1.') !== 0) return;
+  if (typeof token !== 'string' || (token.indexOf('oo1.') !== 0 && token.indexOf('oo2.') !== 0)) return;
   try { localStorage.setItem(SESSION_KEY, JSON.stringify({ token: token, exp: Number(exp) })); } catch (e) {}
 }
 function clearAuth() {
@@ -122,16 +127,63 @@ function consumeHashToken() {
   saveToken(tok);
   return true;
 }
+/** בדיקת ספרת ביקורת של ת"ז, עם השלמת אפסים מובילים. מחזיר '' אם לא תקין. */
+function normalizeId(raw) {
+  var v = String(raw || '').replace(/[\s\-]/g, '');
+  if (!/^\d{1,9}$/.test(v)) return '';
+  while (v.length < 9) v = '0' + v;
+  if (/^0{9}$/.test(v)) return '';
+  var sum = 0;
+  for (var i = 0; i < 9; i++) { var n = Number(v.charAt(i)) * ((i % 2) + 1); if (n > 9) n -= 9; sum += n; }
+  return sum % 10 === 0 ? v : '';
+}
+
 function renderSignIn(msg) {
   topbar.hidden = true;
-  var notCfg = !cfgOk();
+  S.loginMsg = msg || '';
+  if (!apiConfigured()) {
+    app.innerHTML = '<div class="auth-screen"><div class="auth-card"><img alt="" src="./logos/ofek.png"><h2>הזמנות שבועיות - אופק</h2>' +
+      '<div class="auth-err">האפליקציה עדיין לא חוברה לשרת (חסר apiUrl ב-config.js).</div></div></div>';
+    return;
+  }
+  app.innerHTML = '<div class="auth-screen"><div class="auth-card"><img alt="" src="./logos/ofek.png"><h2>הזמנות שבועיות - אופק</h2><p class="meta">טוען…</p></div></div>';
+  publicCall('apiAuthOptions', {}).then(function (res) {
+    if (!res || !res.ok) { drawSignIn({ googleEnabled: false }, 'לא ניתן להתחבר לשרת כרגע.'); return; }
+    S.authOpts = res;
+    drawSignIn(res, S.loginMsg);
+  }).catch(function () { drawSignIn({ googleEnabled: false }, 'לא ניתן להתחבר לשרת כרגע.'); });
+}
+
+function drawSignIn(opts, msg) {
+  var google = !!opts.googleEnabled && googleConfigured();
   app.innerHTML = '<div class="auth-screen"><div class="auth-card"><img alt="" src="./logos/ofek.png"><h2>הזמנות שבועיות - אופק</h2>' +
-    '<p>הכניסה מותרת רק לחשבונות ofek.care שהגיליון משותף איתם.</p>' +
-    (msg ? '<div class="auth-err">' + esc(msg) + '</div>' : '') +
-    (notCfg ? '<div class="auth-err">האפליקציה עדיין לא חוברה לשרת (חסרים apiUrl ו-googleClientId ב-config.js).</div>'
-      : '<div id="gisButton"></div><p><button type="button" class="btn" id="oidcBtn">כניסה חלופית (אם חלון קופץ נחסם)</button></p>') +
+    '<form id="idLoginForm" class="id-form" novalidate>' +
+    '<label>תעודת זהות<input id="loginId" name="username" inputmode="numeric" autocomplete="username" maxlength="11" dir="ltr"></label>' +
+    '<label>קוד אישי<input id="loginCode" name="password" type="password" inputmode="numeric" autocomplete="current-password" maxlength="12" dir="ltr"></label>' +
+    (msg ? '<div class="auth-err" id="loginErr">' + esc(msg) + '</div>' : '<div class="auth-err" id="loginErr" hidden></div>') +
+    '<button type="submit" class="btn primary" id="loginBtn">כניסה</button></form>' +
+    (opts.bootstrapAvailable ? '<p><button type="button" class="link-btn" id="bootToggle">הקמה ראשונה עם קוד הקמה</button></p><div id="bootBox" hidden></div>' : '') +
+    (google ? '<div class="auth-sep"><span>או</span></div><div class="google-admin"><div class="meta">כניסת מנהל עם Google</div><div id="gisButton"></div>' +
+      '<button type="button" class="link-btn" id="oidcBtn">כניסה חלופית (אם חלון קופץ נחסם)</button></div>' : '') +
     '</div></div>';
-  if (notCfg) return;
+  document.getElementById('idLoginForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var idRaw = document.getElementById('loginId').value;
+    var code = document.getElementById('loginCode').value.trim();
+    var err = document.getElementById('loginErr');
+    if (!normalizeId(idRaw)) { err.hidden = false; err.textContent = 'מספר תעודת הזהות לא תקין.'; return; }
+    if (!/^\d+$/.test(code)) { err.hidden = false; err.textContent = 'יש להזין את הקוד האישי (ספרות).'; return; }
+    var btn = document.getElementById('loginBtn'); btn.disabled = true; btn.textContent = 'נכנס…';
+    publicCall('apiLoginId', { id: idRaw, code: code }).then(function (res) {
+      var cf = document.getElementById('loginCode'); if (cf) cf.value = '';
+      if (res && res.ok && res.session) { saveSession(res.session, res.sessionExp); S.view = 'home'; start(); return; }
+      btn.disabled = false; btn.textContent = 'כניסה';
+      err.hidden = false; err.textContent = (res && res.message) || 'הכניסה נכשלה.';
+    }).catch(function () { btn.disabled = false; btn.textContent = 'כניסה'; err.hidden = false; err.textContent = 'שגיאת תקשורת. נסו שוב.'; });
+  });
+  var bt = document.getElementById('bootToggle');
+  if (bt) bt.addEventListener('click', function () { var box = document.getElementById('bootBox'); box.hidden = !box.hidden; if (!box.hidden) drawBootstrap(box); });
+  if (!google) return;
   var b = document.getElementById('oidcBtn');
   if (b) b.addEventListener('click', startOidcRedirect);
   (function mount(tries) {
@@ -147,7 +199,34 @@ function renderSignIn(msg) {
   })(40);
 }
 
+function drawBootstrap(box) {
+  box.innerHTML = '<form id="bootForm" class="id-form">' +
+    '<label>קוד הקמה<input id="bootCode" dir="ltr" inputmode="numeric"></label>' +
+    '<label>שם המנהל<input id="bootName" maxlength="60"></label>' +
+    '<label>תעודת זהות<input id="bootId" dir="ltr" inputmode="numeric" maxlength="11"></label>' +
+    '<label>קוד אישי חדש<input id="bootPersonal" dir="ltr" type="password" inputmode="numeric" maxlength="12"></label>' +
+    '<div class="auth-err" id="bootErr" hidden></div><button type="submit" class="btn">יצירת המנהל הראשון</button></form>';
+  document.getElementById('bootForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var err = document.getElementById('bootErr');
+    publicCall('apiBootstrapAdmin', { bootstrapCode: document.getElementById('bootCode').value, name: document.getElementById('bootName').value,
+      id: document.getElementById('bootId').value, code: document.getElementById('bootPersonal').value.trim() }).then(function (res) {
+      if (res && res.ok && res.session) { saveSession(res.session, res.sessionExp); start(); return; }
+      err.hidden = false; err.textContent = (res && res.message) || 'ההקמה נכשלה.';
+    });
+  });
+}
+
 // ------------------------------------------------------------------ API
+function publicCall(action, payload) {
+  if (MOCK) return window.OFEK_ORDERS_MOCK.call(action, payload || {});
+  return fetch(CFG.apiUrl, {
+    method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: action, payload: payload || {} }), redirect: 'follow'
+  }).then(function (r) {
+    if (!r.ok) throw new Error('שגיאת תקשורת (' + r.status + ')');
+    return r.json();
+  });
+}
 function call(action, payload) {
   if (MOCK) return window.OFEK_ORDERS_MOCK.call(action, payload || {});
   var token = getToken(), sess = getSession();
@@ -167,16 +246,46 @@ function call(action, payload) {
 function deniedMessage(res) {
   if (res.reason === 'domain') return 'הכניסה מותרת רק לחשבונות ofek.care.';
   if (res.reason === 'not_shared') return 'הגיליון לא משותף עם החשבון הזה. יש לפנות למשה אלמליח.';
+  if (res.reason === 'google_owner_only') return 'כניסה עם Google מותרת רק לבעל הגיליון. יש להיכנס עם תעודת זהות וקוד.';
+  if (res.reason === 'google_disabled') return 'כניסה עם Google כבויה. יש להיכנס עם תעודת זהות וקוד.';
   return 'אין לחשבון הזה הרשאה.';
 }
 function handleFail(res) {
   if (res && (res.error === 'auth' || res.error === 'denied') && !MOCK) {
     clearAuth();
-    renderSignIn(res.error === 'denied' ? deniedMessage(res) : 'יש להתחבר מחדש עם Google.');
+    renderSignIn(res.error === 'denied' ? deniedMessage(res) : 'ההתחברות פגה. יש להיכנס מחדש.');
     return true;
   }
+  if (res && res.error === 'must_change_code') { renderChangeCode(true); return true; }
   toast((res && res.message) || 'הפעולה נכשלה', true);
   return false;
+}
+
+function renderChangeCode(forced) {
+  topbar.hidden = true;
+  var rules = (S.boot && S.boot.codeRules) || { min: 4, max: 8 };
+  app.innerHTML = '<div class="auth-screen"><div class="auth-card"><img alt="" src="./logos/ofek.png"><h2>בחירת קוד אישי חדש</h2>' +
+    (forced ? '<p class="meta">זו הכניסה הראשונה עם הקוד ההתחלתי, או שהקוד אופס. יש לבחור קוד חדש.</p>' : '') +
+    '<form id="chgForm" class="id-form" novalidate>' +
+    '<label>הקוד הנוכחי<input id="chgCur" type="password" inputmode="numeric" autocomplete="current-password" maxlength="12" dir="ltr"></label>' +
+    '<label>קוד חדש (' + rules.min + ' עד ' + rules.max + ' ספרות, לא מספר תעודת הזהות)<input id="chgNew" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" dir="ltr"></label>' +
+    '<label>הקוד החדש שוב<input id="chgNew2" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" dir="ltr"></label>' +
+    '<div class="auth-err" id="chgErr" hidden></div><button type="submit" class="btn primary">שמירת הקוד</button></form>' +
+    '<p><button type="button" class="link-btn" id="chgOut">יציאה</button></p></div></div>';
+  document.getElementById('chgOut').addEventListener('click', function () { clearAuth(); renderSignIn(); });
+  document.getElementById('chgForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var err = document.getElementById('chgErr');
+    var cur = document.getElementById('chgCur').value.trim(), n1 = document.getElementById('chgNew').value.trim(), n2 = document.getElementById('chgNew2').value.trim();
+    function fail(m) { err.hidden = false; err.textContent = m; }
+    if (!/^\d+$/.test(cur)) return fail('יש להזין את הקוד הנוכחי.');
+    if (!new RegExp('^\\d{' + rules.min + ',' + rules.max + '}$').test(n1)) return fail('הקוד החדש צריך להיות ' + rules.min + ' עד ' + rules.max + ' ספרות.');
+    if (n1 !== n2) return fail('הקוד החדש לא זהה בשתי ההקלדות.');
+    call('apiChangeCode', { currentCode: cur, newCode: n1 }).then(function (res) {
+      if (res && res.ok) { if (res.session) saveSession(res.session, res.sessionExp); toast('הקוד הוחלף'); S.view = 'home'; start(); return; }
+      fail((res && res.message) || 'החלפת הקוד נכשלה.');
+    }).catch(function () { fail('שגיאת תקשורת. נסו שוב.'); });
+  });
 }
 
 // ------------------------------------------------------------------ boot
@@ -185,6 +294,7 @@ function start() {
     if (!res.ok) { handleFail(res); return; }
     S.boot = res; S.user = res.user; S.week = res.week.week;
     S.clockSkew = res.serverNow ? res.serverNow - Date.now() : 0;
+    if (res.mustChangeCode) { renderChangeCode(true); return; }
     renderTop();
     if (S.view === 'home') renderHome(); else go(S.view);
   }).catch(function (e) { toast(e.message, true); });
@@ -241,8 +351,9 @@ function renderTop() {
   var u = S.user;
   var nav = [['home', 'בתים'], ['summary', 'סיכום שבועי'], ['catalog', 'קטלוג']];
   if (u.canApprove) nav.push(['log', 'יומן']);
+  if (u.canManageUsers) nav.push(['users', 'משתמשים']);
   topbar.innerHTML = '<div class="topbar-inner"><img class="logo" alt="" src="./logos/ofek.png"><div class="title">הזמנות שבועיות<div class="who">' +
-    esc(u.email) + ' · ' + esc(u.role) + (u.canEdit ? '' : ' · צפייה בלבד') + '</div></div>' +
+    esc(u.name || u.email) + ' · ' + esc(u.role) + (u.canEdit ? '' : ' · צפייה בלבד') + '</div></div>' +
     (MOCK ? '' : '<button type="button" class="btn small" id="signOutBtn">יציאה</button>') + '</div>' +
     '<div class="nav">' + nav.map(function (n) { return '<button type="button" data-view="' + n[0] + '"' + (S.view === n[0] || (n[0] === 'home' && S.view === 'order') ? ' class="on"' : '') + '>' + n[1] + '</button>'; }).join('') + '</div>';
   var so = document.getElementById('signOutBtn');
@@ -270,6 +381,7 @@ function go(view) {
   else if (view === 'summary') loadSummary();
   else if (view === 'catalog') loadCatalog();
   else if (view === 'log') loadLog();
+  else if (view === 'users') loadUsers();
   else if (view === 'order') loadOrder();
   else if (view === 'history') loadHistory();
 }
@@ -856,6 +968,107 @@ function download(file) {
   setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
   toast('ה-PDF ירד למכשיר');
 }
+
+// ------------------------------------------------------------------ users admin (מנהל / מאשר/ת)
+function loadUsers() {
+  app.innerHTML = '<div class="msg">טוען…</div>';
+  return call('apiUsers', {}).then(function (res) {
+    if (!res.ok) { if (!handleFail(res)) app.innerHTML = '<div class="msg">' + esc(res.message || 'שגיאה') + '</div>'; return; }
+    S.users = res; renderUsers();
+  }).catch(function (e) { toast(e.message, true); });
+}
+function houseChecks(name, selectedIds, allHouses, allowAll) {
+  var sel = selectedIds || [];
+  return '<div class="house-checks" data-checks="' + name + '">' +
+    (allowAll ? '<label><input type="checkbox" value="הכל"' + (selectedIds === null ? ' checked' : '') + '> כל הבתים</label>' : '') +
+    allHouses.map(function (h) { return '<label><input type="checkbox" value="' + esc(h.id) + '"' + (selectedIds !== null && sel.indexOf(h.id) >= 0 ? ' checked' : '') + '> ' + esc(h.name) + '</label>'; }).join('') + '</div>';
+}
+function checkedHouses(name) {
+  return Array.prototype.map.call(document.querySelectorAll('[data-checks="' + name + '"] input:checked'), function (i) { return i.value; });
+}
+function renderUsers() {
+  var d = S.users;
+  if (!d) return;
+  setActionBar([]);
+  var html = '';
+  if (S.shownCode) {
+    html += '<div class="code-once" id="codeOnce"><div><b>הקוד של ' + esc(S.shownCode.name) + ':</b> <span class="code-val" dir="ltr">' + esc(S.shownCode.code) + '</span></div>' +
+      '<div class="meta">הקוד מוצג פעם אחת בלבד. יש למסור אותו למשתמש.</div><button type="button" class="mini-btn" data-uact="hidecode">סגירה</button></div>';
+  }
+  html += '<div class="users-head"><b>משתמשים</b><button type="button" class="mini-btn approve-mini" data-uact="new">+ הוספה</button></div>';
+  if (S.userEdit === 'new') {
+    html += '<form class="user-form" id="userAddForm" novalidate><label>שם<input id="nuName" maxlength="60"></label>' +
+      '<label>תעודת זהות<input id="nuId" dir="ltr" inputmode="numeric" maxlength="11" autocomplete="off"></label>' +
+      '<label>תפקיד<select id="nuRole">' + d.roles.map(function (r) { return '<option' + (r === 'מדריך' ? ' selected' : '') + '>' + esc(r) + '</option>'; }).join('') + '</select></label>' +
+      '<div class="lbl">בתים</div>' + houseChecks('new', [], d.houses, true) +
+      '<label>קוד (ריק = מספר תעודת הזהות, יוחלף בכניסה הראשונה)<input id="nuCode" dir="ltr" inputmode="numeric" maxlength="12" autocomplete="off"></label>' +
+      '<div class="auth-err" id="nuErr" hidden></div><div class="row-btns"><button type="submit" class="mini-btn approve-mini">שמירה</button><button type="button" class="mini-btn" data-uact="cancel">ביטול</button></div></form>';
+  }
+  html += '<div class="user-list">' + d.users.map(function (u) {
+    var editing = S.userEdit && S.userEdit.uid === u.uid ? S.userEdit.mode : '';
+    var h = '<div class="user-row' + (u.active ? '' : ' inactive') + '" data-uid="' + esc(u.uid) + '"><div class="user-main"><b>' + esc(u.name) + '</b> <span class="meta">' + esc(u.role) + '</span>' +
+      (u.active ? '' : ' <span class="status locked">מושבת</span>') + (u.locked ? ' <span class="status locked">נעול</span>' : '') +
+      '<div class="meta"><span dir="ltr">' + esc(u.idMasked) + '</span> · ' + esc(u.houses || 'הכל') + '</div></div>' +
+      '<div class="user-acts">' +
+      '<button type="button" class="mini-btn" data-uact="houses" data-uid="' + esc(u.uid) + '">בתים</button>' +
+      '<button type="button" class="mini-btn" data-uact="code" data-uid="' + esc(u.uid) + '">קוד</button>' +
+      (u.locked ? '<button type="button" class="mini-btn" data-uact="unlock" data-uid="' + esc(u.uid) + '">שחרור</button>' : '') +
+      (u.active ? '<button type="button" class="mini-btn reopen-mini" data-uact="off" data-uid="' + esc(u.uid) + '">השבתה</button>'
+        : '<button type="button" class="mini-btn" data-uact="on" data-uid="' + esc(u.uid) + '">הפעלה</button>') +
+      '</div>';
+    if (editing === 'houses') {
+      h += '<div class="user-edit"><div class="lbl">בתים ותפקיד</div>' + houseChecks('edit', u.houseIds, d.houses, u.role !== 'מדריך') +
+        '<label>תפקיד<select id="euRole">' + d.roles.concat(d.roles.indexOf(u.role) < 0 ? [u.role] : []).map(function (r) { return '<option' + (r === u.role ? ' selected' : '') + '>' + esc(r) + '</option>'; }).join('') + '</select></label>' +
+        '<div class="row-btns"><button type="button" class="mini-btn approve-mini" data-uact="savehouses" data-uid="' + esc(u.uid) + '">שמירה</button><button type="button" class="mini-btn" data-uact="cancel">ביטול</button></div></div>';
+    }
+    if (editing === 'code') {
+      h += '<div class="user-edit"><label>קוד חדש (ריק = קוד אקראי; המשתמש יחליף אותו בכניסה הבאה)<input id="euCode" dir="ltr" inputmode="numeric" maxlength="12" autocomplete="off"></label>' +
+        '<div class="meta">איפוס קוד מנתק את המשתמש מכל המכשירים.</div>' +
+        '<div class="row-btns"><button type="button" class="mini-btn approve-mini" data-uact="savecode" data-uid="' + esc(u.uid) + '">איפוס</button><button type="button" class="mini-btn" data-uact="cancel">ביטול</button></div></div>';
+    }
+    return h + '</div>';
+  }).join('') + '</div>';
+  if (!d.users.length) html += '<div class="meta">אין עדיין משתמשים.</div>';
+  app.innerHTML = html;
+  var f = document.getElementById('userAddForm');
+  if (f) f.addEventListener('submit', function (e) { e.preventDefault(); addUser(); });
+}
+function userById(uid) { return (S.users && S.users.users || []).filter(function (u) { return u.uid === uid; })[0]; }
+function afterUserAction(res, name) {
+  if (!res.ok) { if (res.error === 'auth' || res.error === 'denied') { handleFail(res); return; } toast(res.message || 'הפעולה נכשלה', true); return; }
+  if (res.users) S.users.users = res.users;
+  if (res.code) S.shownCode = { name: name || '', code: res.code };
+  S.userEdit = null;
+  renderUsers();
+}
+function addUser() {
+  var err = document.getElementById('nuErr');
+  var id = document.getElementById('nuId').value;
+  if (!normalizeId(id)) { err.hidden = false; err.textContent = 'מספר תעודת הזהות לא תקין.'; return; }
+  var name = document.getElementById('nuName').value;
+  call('apiUserAdd', { name: name, id: id, role: document.getElementById('nuRole').value, houses: checkedHouses('new'), code: document.getElementById('nuCode').value.trim() })
+    .then(function (res) {
+      if (!res.ok) { err.hidden = false; err.textContent = res.message || 'ההוספה נכשלה'; return; }
+      afterUserAction(res, name.trim());
+    }).catch(function (e) { toast(e.message, true); });
+}
+document.addEventListener('click', function (e) {
+  var t = e.target.closest('[data-uact]');
+  if (!t) return;
+  var act = t.getAttribute('data-uact'), uid = t.getAttribute('data-uid'), u = uid ? userById(uid) : null;
+  if (act === 'new') { S.userEdit = 'new'; renderUsers(); }
+  else if (act === 'cancel') { S.userEdit = null; renderUsers(); }
+  else if (act === 'hidecode') { S.shownCode = null; renderUsers(); }
+  else if (act === 'houses') { S.userEdit = { uid: uid, mode: 'houses' }; renderUsers(); }
+  else if (act === 'code') { S.userEdit = { uid: uid, mode: 'code' }; renderUsers(); }
+  else if (act === 'savehouses') {
+    call('apiUserUpdate', { uid: uid, houses: checkedHouses('edit'), role: document.getElementById('euRole').value }).then(afterUserAction);
+  } else if (act === 'savecode') {
+    call('apiUserResetCode', { uid: uid, code: document.getElementById('euCode').value.trim() }).then(function (res) { afterUserAction(res, u && u.name); });
+  } else if (act === 'unlock') call('apiUserUnlock', { uid: uid }).then(afterUserAction);
+  else if (act === 'off') { if (confirm('להשבית את ' + (u ? u.name : '') + '? ההתחברויות שלו יבוטלו.')) call('apiUserDeactivate', { uid: uid }).then(afterUserAction); }
+  else if (act === 'on') call('apiUserActivate', { uid: uid }).then(afterUserAction);
+});
 
 // ------------------------------------------------------------------ events
 function setOrderMenu(open) {

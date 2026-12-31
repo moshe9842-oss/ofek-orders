@@ -5,7 +5,7 @@
  * נשמרים רק קבצי ממשק סטטיים. לא נשמרות בקשות POST, תשובות מהשרת, בקשות התחברות או נתוני הזמנות.
  */
 var CACHE_PREFIX = 'ofek-orders-';
-var SHELL_CACHE = CACHE_PREFIX + 'shell-v2';
+var SHELL_CACHE = CACHE_PREFIX + 'shell-v3';
 var SHELL_FILES = [
   './', './index.html', './styles.css', './app.js', './mock.js', './pdf.js', './config.js',
   './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png',

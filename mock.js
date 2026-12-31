@@ -159,6 +159,8 @@ function auth() {
   return { email: u.email, role: u.role, canEdit: canEdit,
     canApprove: canEdit && (u.role === 'מאשר/ת' || u.role === 'מנהל'),
     canManageCatalog: canEdit && (u.role === 'מאשר/ת' || u.role === 'מנהל'),
+    canManageUsers: canEdit && (u.role === 'מאשר/ת' || u.role === 'מנהל'),
+    name: u.label.split(' - ')[0],
     allowedHouses: u.role === 'מנהל' ? null : u.houses };
 }
 function allowed(a, hid) { return !a.allowedHouses || a.allowedHouses.indexOf(hid) >= 0; }
@@ -374,8 +376,67 @@ var api = {
     var rows = db.log.slice().reverse().filter(function (r) { return !r[2] || allowedNames.indexOf(r[2]) >= 0; });
     return { ok: true, headers: ['זמן (שעון ישראל)', 'משתמש', 'בית', 'שבוע', 'פריט', 'שדה', 'ערך קודם', 'ערך חדש', 'פעולה'], rows: rows.slice(0, 200) };
   },
-  apiSignOut: function () { return { ok: true }; }
+  apiSignOut: function () { return { ok: true }; },
+  apiAuthOptions: function () { return { ok: true, googleEnabled: false, idLogin: true, codeMin: 4, codeMax: 8, bootstrapAvailable: false }; },
+  apiUsers: function () {
+    var a = auth();
+    if (!a.canApprove) return { ok: false, error: 'denied', message: 'רק מנהל או מאשר/ת יכולים לנהל משתמשים' };
+    return { ok: true, users: demoUsers().map(pubDemoUser), houses: HOUSES.map(function (h) { return { id: h.id, name: h.name }; }),
+      options: { multiHouse: true, codeMin: 4, codeMax: 8, googleEnabled: true, storeFullId: false },
+      roles: a.role === 'מנהל' ? ['מדריך', 'מאשר/ת', 'מנהל', 'צופה'] : ['מדריך', 'מאשר/ת', 'צופה'] };
+  },
+  apiUserAdd: function (p) {
+    var a = auth(); if (!a.canApprove) return { ok: false, error: 'denied' };
+    var list = demoUsers();
+    var name = String(p.name || '').trim();
+    if (!name) return { ok: false, error: 'bad_request', message: 'יש להזין שם' };
+    var houses = (p.houses || []).filter(function (h) { return h !== 'הכל'; });
+    var role = p.role || 'מדריך';
+    if (role === 'מדריך' && !houses.length) return { ok: false, error: 'bad_request', message: 'יש לבחור לפחות בית אחד למדריך' };
+    var code = p.code ? String(p.code) : String(100000 + Math.floor(Math.random() * 900000));
+    var u = { uid: 'd' + Date.now(), name: name, role: role, last3: String(p.id || '').replace(/\D/g, '').slice(-3),
+      houses: houses.length ? houses.map(function (id) { return HOUSES.filter(function (h) { return h.id === id; })[0].name; }).join(', ') : 'הכל',
+      houseIds: houses.length ? houses : null, active: true, locked: false };
+    list.push(u); save();
+    return { ok: true, uid: u.uid, code: code, generated: !p.code, users: list.map(pubDemoUser) };
+  },
+  apiUserUpdate: function (p) {
+    var u = demoUsers().filter(function (x) { return x.uid === p.uid; })[0]; if (!u) return { ok: false, message: 'המשתמש לא נמצא' };
+    if (p.role) u.role = p.role;
+    if (p.houses) {
+      var houses = p.houses.filter(function (h) { return h !== 'הכל'; });
+      if (u.role === 'מדריך' && !houses.length) return { ok: false, message: 'יש לבחור לפחות בית אחד למדריך' };
+      u.houseIds = houses.length ? houses : null;
+      u.houses = houses.length ? houses.map(function (id) { return HOUSES.filter(function (h) { return h.id === id; })[0].name; }).join(', ') : 'הכל';
+    }
+    save(); return window.OFEK_ORDERS_MOCK_USERS_LIST();
+  },
+  apiUserResetCode: function (p) {
+    var code = p.code ? String(p.code) : String(100000 + Math.floor(Math.random() * 900000));
+    var r = window.OFEK_ORDERS_MOCK_USERS_LIST(); r.code = code; r.uid = p.uid; return r;
+  },
+  apiUserUnlock: function (p) { demoUsers().forEach(function (u) { if (u.uid === p.uid) u.locked = false; }); save(); return window.OFEK_ORDERS_MOCK_USERS_LIST(); },
+  apiUserDeactivate: function (p) { demoUsers().forEach(function (u) { if (u.uid === p.uid) u.active = false; }); save(); return window.OFEK_ORDERS_MOCK_USERS_LIST(); },
+  apiUserActivate: function (p) { demoUsers().forEach(function (u) { if (u.uid === p.uid) u.active = true; }); save(); return window.OFEK_ORDERS_MOCK_USERS_LIST(); },
 };
+
+
+// משתמשי הדגמה בלבד: אין כאן ת"ז או קוד אמיתיים, רק 3 ספרות לדוגמה.
+function demoUsers() {
+  load();
+  if (!db.users) {
+    db.users = [
+      { uid: 'd1', name: 'מדריך לדוגמה - לוטם', role: 'מדריך', last3: '101', houses: 'לוטם', houseIds: ['h1'], active: true, locked: false },
+      { uid: 'd2', name: 'מדריך לדוגמה - גפן ובית אלישע', role: 'מדריך', last3: '202', houses: 'גפן, בית אלישע', houseIds: ['h2', 'h3'], active: true, locked: false },
+      { uid: 'd3', name: 'מאשר/ת לדוגמה', role: 'מאשר/ת', last3: '303', houses: 'הכל', houseIds: null, active: true, locked: true }
+    ];
+  }
+  return db.users;
+}
+function pubDemoUser(u) {
+  return { uid: u.uid, name: u.name, role: u.role, houses: u.houses, houseIds: u.houseIds, idMasked: '••••••' + u.last3, active: u.active, locked: u.locked, lockedUntil: 0, hasCode: true };
+}
+window.OFEK_ORDERS_MOCK_USERS_LIST = function () { return { ok: true, users: demoUsers().map(pubDemoUser) }; };
 
 window.OFEK_ORDERS_MOCK = {
   users: USERS,
