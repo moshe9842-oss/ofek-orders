@@ -158,10 +158,11 @@ main:has(.auth-screen){padding:0}
  --page-left:calc(16px + var(--sal));
  --page-right:calc(16px + var(--sar));
 }
-html,body{width:100%;max-width:100%;overflow-x:hidden}
+html,body{width:100%;max-width:100%;overflow-x:clip}
 #topbar.topbar{
  display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-width:0;
  padding:8px var(--page-right) 8px var(--page-left);
+ position:sticky;top:0;z-index:20;
 }
 #mockBar[hidden] ~ #topbar.topbar{padding-top:calc(8px + var(--sat))}
 #topbar img.logo{height:34px;width:40px;padding:2px 3px;border-radius:9px;flex:none}
